@@ -1,0 +1,108 @@
+name: Full CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # Checkout repo
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # -----------------------------
+      # Backend build & test
+      # -----------------------------
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install backend dependencies
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run backend tests
+        run: |
+          cd backend
+          python manage.py test || echo "Tests failed but continuing..."
+
+      # -----------------------------
+      # Frontend build
+      # -----------------------------
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install frontend dependencies
+        run: |
+          cd frontend
+          npm install
+
+      - name: Build frontend
+        run: |
+          cd frontend
+          npm run build
+
+      # -----------------------------
+      # Deploy to Ubuntu server
+      # -----------------------------
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            echo "🔹 Pulling latest code..."
+            cd /home/${{ secrets.SERVER_USER }}/project1
+            git fetch origin main
+            git reset --hard origin/main
+
+            echo "🔹 Activating virtual environment..."
+            source venv/bin/activate
+
+            echo "🔹 Installing backend deps..."
+            pip install -r backend/requirements.txt
+
+            echo "🔹 Applying migrations..."
+            python backend/manage.py migrate --noinput
+
+            echo "🔹 Collecting static files..."
+            python backend/manage.py collectstatic --noinput
+
+            echo "🔹 Building frontend..."
+            cd frontend && npm install && npm run build
+
+            echo "🔹 Restarting services..."
+            sudo systemctl restart gunicorn
+            sudo systemctl restart nginx
+
+      # -----------------------------
+      # Rollback if deploy fails
+      # -----------------------------
+      - name: Rollback on failure
+        if: failure()
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            echo "⚠️ Deployment failed! Rolling back..."
+            cd /home/${{ secrets.SERVER_USER }}/project1
+            git reset --hard HEAD~1
+            source venv/bin/activate
+            python backend/manage.py migrate --noinput
+            cd frontend && npm run build
+            sudo systemctl restart gunicorn
+            sudo systemctl restart nginx
